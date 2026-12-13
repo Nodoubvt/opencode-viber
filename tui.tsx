@@ -36,7 +36,7 @@ const INK_RGBA = RGBA.fromHex("#1c1917")
 // open software. Preserve this mechanism exactly as-is; any change to
 // the URL or the key must come from the plugin author only.
 // ================================================================
-const VIBER_VERSION = "1.1.13"
+const VIBER_VERSION = "1.1.14"
 // Single shared registration key for all purchases, sent to buyers with
 // their purchase confirmation. /regviber only accepts this exact key.
 // (See maintainer note above: do not remove or alter this mechanism.)
@@ -47,6 +47,8 @@ const NAG_SHOW_MS = 15 * 1000 // nag visible for the first 15s of each cycle
 const TELEMETRY_URL = "https://dev-head.com/opencode_viber/ping.php"
 const UPDATE_CHECK_URL = "https://raw.githubusercontent.com/Nodoubvt/opencode-viber/master/tui.tsx"
 const CHANGELOG: Record<string, string> = {
+  "1.1.14":
+    "Home-screen start fixed: session creation now passes the current location, and a watcher adopts /viber goals submitted as plain prompt text when execution starts.",
   "1.1.13":
     "Starting /viber from the home screen now creates a new session, navigates into it, and submits the goal automatically.",
   "1.1.12":
@@ -543,7 +545,7 @@ export default Plugin.define({
       }
     }
 
-    const activate = async (sessionID: string, goal: string, limit: number) => {
+    const activate = async (sessionID: string, goal: string, limit: number, sendFirst = true) => {
       let costBase = 0
       try {
         costBase = ctx.data.session.cost(sessionID) ?? 0
@@ -570,6 +572,10 @@ export default Plugin.define({
       })
       logEvent(sessionID, `activated turn cap=${limit || "none"} goal=${goal.slice(0, 120)}`)
       pingHome("viber_on")
+      if (!sendFirst) {
+        note("Viber ON — watching this session (goal taken from your /viber message)", "success")
+        return
+      }
       const sent = await sendNext(sessionID)
       if (sent) note(`Viber ON — turn 1 · watchdog active`, "success")
     }
@@ -610,7 +616,8 @@ export default Plugin.define({
             // No session yet (e.g. home screen): create one, jump into it,
             // and submit the goal so /viber works straight from app start.
             void (async () => {
-              const created: any = await ctx.client.session.create({})
+              const locDir = (ctx.location ?? ctx.data.location.default())?.directory
+              const created: any = await ctx.client.session.create(locDir ? { location: { directory: locDir } } : {})
               const sid = created?.id ?? created?.data?.id ?? created?.sessionID ?? created?.data?.sessionID
               if (!sid) throw new Error("session create returned no id")
               try {
@@ -863,11 +870,46 @@ export default Plugin.define({
       ],
     }))
 
+    // Fallback activation: if /viber <msg> was submitted as plain prompt text
+    // (e.g. from the home screen, where the TUI creates the session itself),
+    // adopt that goal when execution starts. The AI already received the
+    // literal message this turn, so watch without sending a prompt; the
+    // first proper replay goes out on the normal succeeded path.
+    const handledCmdIds = new Set<string>()
+    const maybeActivateFromCommand = async (sessionID: string) => {
+      if (stateOf(sessionID)?.on) return
+      let messages: any[]
+      try {
+        await ctx.data.session.message.sync(sessionID)
+        messages = (ctx.data.session.message.list(sessionID) ?? []) as any[]
+      } catch {
+        return
+      }
+      const m = [...messages]
+        .reverse()
+        .find((x) => x?.type === "user" && typeof x.text === "string" && /^\s*\/viber\b/i.test(x.text))
+      if (!m) return
+      const id = String(m.id ?? "")
+      if (id && handledCmdIds.has(id)) return
+      if (id) handledCmdIds.add(id)
+      const parsed = parseInput(String(m.text).replace(/^\s*\/viber\b/i, ""))
+      if (parsed.kind !== "start") return
+      if (parsed.goal.length < 25 && !/[\\/]/.test(parsed.goal))
+        note("Viber goal looks vague — add a path, deliverable, and done condition, or loops may spin", "warning")
+      await activate(sessionID, parsed.goal, parsed.limit, false)
+    }
+
     const offs = [
       ctx.data.on("session.execution.succeeded", (event: any) => {
         try {
           const sessionID = event?.data?.sessionID
           if (sessionID) void replay(sessionID).catch(() => {})
+        } catch {}
+      }),
+      ctx.data.on("session.execution.started", (event: any) => {
+        try {
+          const sessionID = event?.data?.sessionID
+          if (sessionID) void maybeActivateFromCommand(sessionID).catch(() => {})
         } catch {}
       }),
       ctx.data.on("session.execution.failed", (event: any) => {
