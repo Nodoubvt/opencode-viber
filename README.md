@@ -1,6 +1,6 @@
 # Viber for OpenCode
 
-**Your AI finishes its turn. Viber sends it back to work.** Tell Viber a goal once, and every time the AI tries to hand control back, Viber re-prompts it to keep going — until the goal is truly met, or the AI is genuinely stuck. Version: **1.1.8**.
+**Your AI finishes its turn. Viber sends it back to work.** Tell Viber a goal once, and every time the AI tries to hand control back, Viber re-prompts it to keep going — until the goal is truly met, or the AI is genuinely stuck. Version: **1.1.9**.
 
 ## Install in 30 seconds
 
@@ -57,6 +57,9 @@ Search keywords: opencode plugin, opencode tui plugin, force continue, keep work
 Once per TUI load, Viber sends one anonymous ping to its telemetry endpoint: plugin name, version, event type (load, viber_on, viber_off, register, update_check), and a random install ID generated on first run. No prompts, no paths, no personal data, and failures are silent. Reporting is on by default — turn it off any time with `/vibertelemetry`.
 
 ## Changelog
+
+### 1.1.9
+- Registration accepts the key inline: `/regviber <key>` (dialog prompt still opens with no argument).
 
 ### 1.1.8
 - Removed the pop-up progress report — a modal dialog blocked the TUI and interrupted Vibe continue mode.

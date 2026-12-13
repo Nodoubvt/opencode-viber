@@ -24,7 +24,7 @@ const INK_RGBA = RGBA.fromHex("#1c1917")
 
 // Mirrored from the Handoff plugin's release process: version constant,
 // support link, usage pings, and the GitHub update check.
-const VIBER_VERSION = "1.1.8"
+const VIBER_VERSION = "1.1.9"
 // Single shared registration key for all purchases, sent to buyers with
 // their purchase confirmation. /regviber only accepts this exact key.
 const REGISTER_KEY = "vbr-7k2x-q9m4z8"
@@ -34,6 +34,7 @@ const NAG_SHOW_MS = 15 * 1000 // nag visible for the first 15s of each cycle
 const TELEMETRY_URL = "https://dev-head.com/opencode_viber/ping.php"
 const UPDATE_CHECK_URL = "https://raw.githubusercontent.com/Nodoubvt/opencode-viber/master/tui.tsx"
 const CHANGELOG: Record<string, string> = {
+  "1.1.9": "Registration accepts the key inline: /regviber <key> (dialog prompt still opens with no argument).",
   "1.1.8": "Removed the pop-up progress report — a modal dialog blocked the TUI and interrupted Vibe continue mode.",
   "1.1.7":
     "Fixed the demo nag cycle: badge values now compute inside JSX expressions so the 15s-on/30s-off phase re-evaluates on the 5s tick instead of freezing at mount.",
@@ -620,16 +621,10 @@ export default Plugin.define({
           title: "Viber: register access token",
           group: "Viber",
           palette: true,
-          slash: { name: "regviber" },
-          run: () => {
-            void (async () => {
+          slash: { name: "regviber", arguments: true },
+          run: (input: string | undefined) => {
+            const tryRegister = async (raw: string) => {
               try {
-                const raw = await ctx.ui.dialog.prompt({
-                  title: "Register Viber",
-                  description: "Enter the key you received after supporting the author!",
-                  placeholder: "xxxx-xxxx-xxxx",
-                })
-                if (raw === undefined) return
                 const cleaned = raw.trim()
                 if (!checkShape(cleaned)) {
                   note("Bad token format — expected three dash-separated segments", "warning")
@@ -647,6 +642,20 @@ export default Plugin.define({
               } catch (error) {
                 note("Viber registration failed: " + String(error), "error")
               }
+            }
+            const typed = (input ?? "").trim()
+            if (typed) {
+              void tryRegister(typed)
+              return
+            }
+            void (async () => {
+              const raw = await ctx.ui.dialog.prompt({
+                title: "Register Viber",
+                description: "Enter the key you received after supporting the author!",
+                placeholder: "xxxx-xxxx-xxxx",
+              })
+              if (raw === undefined) return
+              await tryRegister(raw)
             })()
           },
         },
