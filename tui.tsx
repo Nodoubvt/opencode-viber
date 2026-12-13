@@ -1,0 +1,863 @@
+/** @jsxImportSource @opentui/solid */
+import { Plugin } from "@opencode/plugin/tui"
+import { RGBA } from "@opentui/core"
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+// Viber loop plugin: /viber <msg> keeps the AI working toward a goal.
+// Each time a turn succeeds and control would return to the user, the goal is
+// re-sent as a continuation prompt. There is no default turn cap and no time
+// limit: a watchdog stops the loop only on a done/clarification signal,
+// repeated replies, or several turns with no tool calls or file changes, plus
+// /viber off, a turn failure, or an interrupt. The pink badge shows live state.
+
+const DEFAULT_LIMIT = 0 // 0 = no turn cap; watchdog decides when to stop
+const MAX_LIMIT = 1000 // only used when the user explicitly sets a cap
+const STALL_LIMIT = 15 // consecutive no-progress turns before stopping
+const REPEAT_LIMIT = 3 // consecutive near-identical stalled replies before stopping
+const TOOL_REPEAT_LIMIT = 4 // consecutive identical tool-call turns with no file change
+const REPORT_INTERVAL = 60 * 60_000 // hourly pop-up progress report while a loop runs
+const BAR_RGBA = RGBA.fromHex("#b8860b")
+const PAUSED_RGBA = RGBA.fromHex("#71717a")
+const SUPPORT_RGBA = RGBA.fromHex("#fbbf24")
+const INK_RGBA = RGBA.fromHex("#1c1917")
+
+// Mirrored from the Handoff plugin's release process: version constant,
+// support link, usage pings, and the GitHub update check.
+const VIBER_VERSION = "1.0.0"
+const SUPPORT_URL = "https://buymeacoffee.com/ronilividt/e/605956"
+const CADENCE_MS = 3 * 60 * 1000
+const FLASH_MS = 20 * 1000
+const TELEMETRY_URL = "https://dev-head.com/opencode_viber/ping.php"
+const UPDATE_CHECK_URL = "https://raw.githubusercontent.com/Nodoubvt/opencode-viber/master/tui.tsx"
+const CHANGELOG: Record<string, string> = {
+  "1.0.0":
+    "Initial release: /viber force-continue loop with progress watchdog (stall/repeat/tool-loop detection), live badge with turn/bump/idle/spend meters, hourly progress-report modal, auto-resume after restart, and stop-reason logging.",
+}
+
+function checkShape(raw: string): boolean {
+  return /^[a-z0-9]+-[a-z0-9]+-[a-z0-9]+$/i.test(raw.trim())
+}
+const DIM_RGBA = RGBA.fromHex("#71717a")
+
+type LoopState = {
+  goal: string
+  limit: number
+  count: number
+  on: boolean
+  since: number
+  stalls: number
+  bumps: number
+  paused: boolean
+  costBase: number
+  lastSig: string
+  lastChange: string
+  lastMsg: string
+  lastToolSig: string
+  toolRepeats: number
+  lastReport: number
+}
+
+export default Plugin.define({
+  id: "viber",
+  setup(ctx: any) {
+    const [loops, updateLoops] = ctx.storage.store("loops", { initial: {} as Record<string, LoopState> })
+    const [seq, bumpSeq] = ctx.storage.memory("seq", { initial: { n: 0 } })
+    const bump = () => {
+      try {
+        bumpSeq((draft: any) => {
+          draft.n += 1
+        })
+      } catch {}
+    }
+
+    // Demo/license layer, mirrored from Handoff: full features for everyone;
+    // unregistered installs see a support bar flash every CADENCE_MS, and a
+    // shaped access token (/regviber) removes it permanently.
+    const [vault, updateVault] = ctx.storage.store("license", { initial: { key: null as string | null } })
+    const [cfg, updateCfg] = ctx.storage.store("config", {
+      initial: { telemetry: true as boolean, lastSeen: null as string | null },
+    })
+    const [meta, updateMeta] = ctx.storage.store("meta", { initial: { installId: null as string | null } })
+    const [flash, setFlash] = ctx.storage.memory("pulse", { initial: { show: false } })
+    let hideTimer: ReturnType<typeof setTimeout> | undefined
+    const pulseTimer = setInterval(() => {
+      if (checkShape(vault.key ?? "")) return
+      setFlash((draft: any) => {
+        draft.show = true
+      })
+      if (hideTimer) clearTimeout(hideTimer)
+      hideTimer = setTimeout(() => {
+        setFlash((draft: any) => {
+          draft.show = false
+        })
+      }, FLASH_MS)
+    }, CADENCE_MS)
+
+    // Anonymous usage ping: one fire-and-forget POST per event. Silent, no PII.
+    const pingHome = (event: string) => {
+      try {
+        if (!TELEMETRY_URL || cfg.telemetry !== false) {
+          let installId = meta.installId as string | null
+          if (!installId) {
+            installId = `${Date.now().toString(36)}-${Math.floor(Math.random() * 0xffffffff).toString(36)}`
+            void updateMeta((draft: any) => {
+              draft.installId = installId
+            })
+          }
+          const payload = installId
+          void fetch(TELEMETRY_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ plugin: "viber", version: VIBER_VERSION, installId: payload, event }),
+            signal: AbortSignal.timeout(10000),
+          }).catch(() => {})
+        }
+      } catch {}
+    }
+    pingHome("load")
+    void (async () => {
+      try {
+        const seen = cfg.lastSeen as string | undefined
+        if (seen !== VIBER_VERSION) {
+          const notes = Object.entries(CHANGELOG).filter(([v]) => v !== seen)
+          const isFresh = Object.keys(loops).length === 0
+          if (notes.length > 0 && !isFresh) {
+            await ctx.ui.dialog.alert({
+              title: `Viber updated to v${VIBER_VERSION}`,
+              message: notes.map(([v, n]) => `v${v}\n${n}`).join("\n\n"),
+            }).catch(() => {})
+          }
+          await updateCfg((draft: any) => {
+            draft.lastSeen = VIBER_VERSION
+          })
+        }
+      } catch {}
+    })()
+
+    // Several TUI instances can load this plugin at once and all receive the
+    // same session events. `firing` is per-instance, and the loop count lives
+    // in shared storage, so without a cross-process lock two instances both
+    // read count=N and send the same [VIBER N+1] prompt. An exclusive lock file
+    // makes claiming a replay atomic across instances; stale locks expire.
+    const LOCK_DIR = join(tmpdir(), "opencode-viber")
+    const LOCK_TTL = 60_000
+    const lockFile = (sessionID: string) => join(LOCK_DIR, `${sessionID.replace(/[^a-zA-Z0-9_-]/g, "")}.lock`)
+    const claimLock = (sessionID: string): boolean => {
+      const file = lockFile(sessionID)
+      try {
+        mkdirSync(LOCK_DIR, { recursive: true })
+      } catch {}
+      try {
+        const fd = openSync(file, "wx")
+        try {
+          writeSync(fd, String(Date.now()))
+        } finally {
+          closeSync(fd)
+        }
+        return true
+      } catch {
+        try {
+          const age = Date.now() - Number(readFileSync(file, "utf8").trim())
+          if (Number.isFinite(age) && age > LOCK_TTL) {
+            try {
+              unlinkSync(file)
+            } catch {}
+            return claimLock(sessionID)
+          }
+        } catch {}
+        return false
+      }
+    }
+    const releaseLock = (sessionID: string) => {
+      try {
+        unlinkSync(lockFile(sessionID))
+      } catch {}
+    }
+
+    const logEvent = (sessionID: string, message: string) => {
+      try {
+        mkdirSync(LOCK_DIR, { recursive: true })
+        appendFileSync(join(LOCK_DIR, "viber.log"), `${new Date().toISOString()} ${sessionID} ${message}\n`)
+      } catch {}
+    }
+
+    const notifyStopped = (message: string) => {
+      try {
+        void ctx.attention
+          .notify({
+            title: "Viber stopped",
+            message,
+            notification: { when: "blurred" },
+            sound: { name: "done", volume: 0.5, when: "always" },
+          })
+          .catch(() => {})
+      } catch {}
+    }
+
+    const fmtElapsed = (ms: number): string => {
+      const s = Math.max(0, Math.floor(ms / 1000))
+      if (s < 60) return `${s}s`
+      const m = Math.floor(s / 60)
+      if (m < 60) return `${m}m`
+      const h = Math.floor(m / 60)
+      if (h < 48) return `${h}h${m % 60}m`
+      return `${Math.floor(h / 24)}d${h % 24}h`
+    }
+
+    const spentOf = (sessionID: string, base: number): number => {
+      try {
+        const now = ctx.data.session.cost(sessionID)
+        return typeof now === "number" ? Math.max(0, now - base) : 0
+      } catch {
+        return 0
+      }
+    }
+
+    const firing: Record<string, boolean> = {}
+    const lastNote: Record<string, number> = {}
+    const note = (message: string, variant: "info" | "warning" | "error" | "success" = "info") => {
+      const now = Date.now()
+      if ((lastNote[message] ?? 0) + 1500 > now) return
+      lastNote[message] = now
+      try {
+        ctx.ui.toast.show({ message, variant })
+      } catch {}
+    }
+
+    const stateOf = (sessionID: string): LoopState | undefined => loops[sessionID]
+    const setState = (sessionID: string, patch: Partial<LoopState>) => {
+      updateLoops((draft: Record<string, LoopState>) => {
+        draft[sessionID] = {
+          ...(draft[sessionID] ?? {
+            goal: "",
+            limit: DEFAULT_LIMIT,
+            count: 0,
+            on: false,
+            since: Date.now(),
+            stalls: 0,
+            bumps: 0,
+            paused: false,
+            costBase: 0,
+            lastSig: "",
+            lastChange: "",
+            lastMsg: "",
+            lastToolSig: "",
+            toolRepeats: 0,
+            lastReport: Date.now(),
+          }),
+          ...patch,
+        }
+      })
+      bump()
+    }
+    const deactivate = (sessionID: string) => {
+      setState(sessionID, { on: false })
+      bump()
+    }
+
+    const stopLoop = (sessionID: string, message: string, variant: "info" | "warning" | "success" = "warning") => {
+      deactivate(sessionID)
+      logEvent(sessionID, message)
+      note(message, variant)
+      notifyStopped(message)
+    }
+
+    const isChildSession = (sessionID: string): boolean => {
+      try {
+        const s: any = ctx.data.session.get(sessionID)
+        return Boolean(s?.parentID ?? s?.parentId)
+      } catch {
+        return false
+      }
+    }
+
+    const isBlocked = async (sessionID: string): Promise<boolean> => {
+      try {
+        await ctx.data.session.permission.sync(sessionID)
+        if ((ctx.data.session.permission.list(sessionID) ?? []).length > 0) return true
+      } catch {}
+      try {
+        const loc = ctx.location ?? ctx.data.location.default()
+        await ctx.data.session.form.sync(sessionID, loc)
+        if ((ctx.data.session.form.list(sessionID, loc) ?? []).length > 0) return true
+      } catch {}
+      try {
+        if (ctx.data.session.status(sessionID) === "running") return true
+      } catch {}
+      return false
+    }
+
+    const buildPrompt = (state: LoopState, next: number): string => {
+      const base =
+        "Continue working toward the original goal below. Work until it is fully complete; do not hand control back early. If the goal is truly met, reply with /viberoff on its own line. If the goal is unclear or you cannot proceed, reply with /viberoff and state exactly what you need."
+      let extra = ""
+      if (state.stalls >= 3)
+        extra =
+          "\n\nYou have stalled several turns without a tool call or file change. Change approach: break the goal into ONE concrete sub-step, execute it with tools this turn, and report only that result. If you are genuinely blocked, say exactly what you need."
+      else if (state.stalls >= 2)
+        extra =
+          "\n\nYour last turns made no tool call or file change. Act now: run a tool or make an edit this turn instead of only describing."
+      else if (state.stalls === 1)
+        extra = "\n\nNote: your last turn made no tool call or file change. Prefer acting with tools over narrating."
+      return `[VIBER turn ${next}] ${base}${extra}\n\n${state.goal}`
+    }
+
+    const lastAssistant = async (
+      sessionID: string,
+    ): Promise<{ id: string; text: string; undefenced: string; toolCount: number; toolSig: string } | undefined> => {
+      try {
+        await ctx.data.session.message.sync(sessionID)
+        const messages = (ctx.data.session.message.list(sessionID) ?? []) as any[]
+        const assistant = [...messages].reverse().find((m) => m?.type === "assistant")
+        if (!assistant) return undefined
+        const parts = (assistant.content ?? []) as any[]
+        const text = parts
+          .filter((p) => p?.type === "text" && typeof p.text === "string")
+          .map((p) => p.text)
+          .join("\n")
+        const tools = parts.filter((p) => p?.type === "tool")
+        return {
+          id: String(assistant.id ?? ""),
+          text,
+          undefenced: text.replace(/```[\s\S]*?```/g, ""),
+          toolCount: tools.length,
+          toolSig: tools
+            .map((p) => `${p.name ?? ""}:${JSON.stringify(p.input ?? p.args ?? "").slice(0, 200)}`)
+            .join("|")
+            .slice(0, 1000),
+        }
+      } catch {
+        return undefined
+      }
+    }
+
+    const normalize = (text: string): string =>
+      text.toLowerCase().replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ").trim().slice(0, 500)
+
+    const repeated = (now: string, before: string): boolean => {
+      if (!before || !now) return false
+      if (now === before) return true
+      const a = new Set(now.split(" ").filter((w) => w.length > 2))
+      const b = new Set(before.split(" ").filter((w) => w.length > 2))
+      if (a.size === 0 || b.size === 0) return false
+      let shared = 0
+      for (const word of a) if (b.has(word)) shared++
+      const union = new Set([...a, ...b]).size
+      return shared / union > 0.85
+    }
+
+    // Returns true when the next prompt should be sent. Stops and returns
+    // false on a completion/clarification signal, repeated replies, a run of
+    // turns with no tool calls and no working-tree change, or an optional
+    // user cap. There is no time limit — long projects can run for hours.
+    const watchdog = async (sessionID: string, state: LoopState): Promise<boolean> => {
+      if (state.limit > 0 && state.count >= state.limit) {
+        stopLoop(sessionID, `Viber stopped: reached your cap of ${state.limit} turns`, "success")
+        return false
+      }
+      const turn = await lastAssistant(sessionID)
+      if (!turn) return true
+      if (state.lastMsg === turn.id) return true // same finished turn, already analyzed
+      if (/^\s*\/viberoff\b\s*$/im.test(turn.undefenced)) {
+        stopLoop(sessionID, "Viber goal reported complete — loop stopped", "success")
+        return false
+      }
+      if (
+        /\b(need more (info|information|detail|context)|please specify|cannot proceed|can't proceed|not enough information)\b/i.test(
+          turn.undefenced,
+        ) ||
+        (/\b(unclear|ambiguous)\b/i.test(turn.undefenced) && turn.undefenced.includes("?"))
+      ) {
+        stopLoop(sessionID, "Viber stopped: AI needs clarification — sharpen the goal", "warning")
+        return false
+      }
+      let vcsSig = ""
+      try {
+        vcsSig = JSON.stringify(await ctx.vcs.status())
+      } catch {}
+      const changed = Boolean(vcsSig) && vcsSig !== state.lastChange
+      const sameReply = repeated(normalize(turn.text), state.lastSig ?? "")
+      const progressed = turn.toolCount > 0 || changed
+      const stalls = progressed ? 0 : (state.stalls ?? 0) + 1
+      const repeatStop = sameReply && stalls >= REPEAT_LIMIT
+      const stallStop = stalls >= STALL_LIMIT
+      const toolRepeats =
+        turn.toolSig && turn.toolSig === (state.lastToolSig ?? "") && !changed ? (state.toolRepeats ?? 0) + 1 : 0
+      const toolStop = toolRepeats >= TOOL_REPEAT_LIMIT
+      // A "bump" is a no-progress turn Viber sends back into service anyway;
+      // cumulative for the whole run, unlike `stalls` which resets on progress.
+      const bumped = !progressed && !repeatStop && !stallStop && !toolStop
+      const bumps = bumped ? (state.bumps ?? 0) + 1 : (state.bumps ?? 0)
+      setState(sessionID, {
+        stalls,
+        bumps,
+        lastSig: normalize(turn.text),
+        lastChange: vcsSig || state.lastChange,
+        lastMsg: turn.id,
+        lastToolSig: turn.toolSig,
+        toolRepeats,
+      })
+      if (bumped) logEvent(sessionID, `bump ${bumps} (idle ${stalls}/${STALL_LIMIT})`)
+      if (repeatStop) {
+        stopLoop(sessionID, `Viber stopped: AI repeated near-identical replies ${REPEAT_LIMIT} times`, "warning")
+        return false
+      }
+      if (stallStop) {
+        stopLoop(sessionID, `Viber stopped: no tool calls or file changes for ${stalls} turns`, "warning")
+        return false
+      }
+      if (toolStop) {
+        stopLoop(sessionID, `Viber stopped: same tool calls repeated ${TOOL_REPEAT_LIMIT} turns with no changes`, "warning")
+        return false
+      }
+      return true
+    }
+
+    const sendNext = async (sessionID: string): Promise<boolean> => {
+      const state = stateOf(sessionID)
+      if (!state?.on) return false
+      const next = state.count + 1
+      try {
+        await ctx.client.session.prompt({ sessionID, text: buildPrompt(state, next) })
+      } catch (error) {
+        deactivate(sessionID)
+        note("Viber prompt failed: " + String(error) + " — loop stopped", "error")
+        return false
+      }
+      setState(sessionID, { count: next })
+      return true
+    }
+
+    const replay = async (sessionID: string) => {
+      if (firing[sessionID]) return
+      const state = stateOf(sessionID)
+      if (!state?.on) return
+      if (isChildSession(sessionID)) return
+      firing[sessionID] = true
+      try {
+        if (await isBlocked(sessionID)) {
+          setState(sessionID, { paused: true })
+          return
+        }
+        const current = stateOf(sessionID)
+        if (!current?.on) return
+        if (!(await watchdog(sessionID, current))) return
+        if (current.paused) {
+          setState(sessionID, { paused: false })
+          note("Viber resumed", "info")
+        }
+        if (!claimLock(sessionID)) return
+        try {
+          const sent = await sendNext(sessionID)
+          if (sent) {
+            const after = stateOf(sessionID)
+            note(
+              `Viber turn ${after?.count ?? current.count + 1} · bumps ${after?.bumps ?? 0} · idle ${after?.stalls ?? 0}/${STALL_LIMIT}`,
+              "info",
+            )
+          }
+        } finally {
+          releaseLock(sessionID)
+        }
+      } finally {
+        delete firing[sessionID]
+      }
+    }
+
+    const activate = async (sessionID: string, goal: string, limit: number) => {
+      let costBase = 0
+      try {
+        costBase = ctx.data.session.cost(sessionID) ?? 0
+      } catch {}
+      const now = Date.now()
+      setState(sessionID, {
+        goal,
+        limit,
+        count: 0,
+        on: true,
+        since: now,
+        stalls: 0,
+        bumps: 0,
+        paused: false,
+        costBase,
+        lastSig: "",
+        lastChange: "",
+        lastMsg: "",
+        lastToolSig: "",
+        toolRepeats: 0,
+        lastReport: now,
+      })
+      logEvent(sessionID, `activated turn cap=${limit || "none"} goal=${goal.slice(0, 120)}`)
+      pingHome("viber_on")
+      const sent = await sendNext(sessionID)
+      if (sent) note(`Viber ON — turn 1 · watchdog active`, "success")
+    }
+
+    const parseInput = (
+      raw: string | undefined,
+    ): { kind: "off" } | { kind: "status" } | { kind: "usage" } | { kind: "start"; goal: string; limit: number } => {
+      const t = (raw ?? "").trim()
+      if (!t) return { kind: "usage" }
+      const lower = t.toLowerCase()
+      if (lower === "off" || lower === "stop") return { kind: "off" }
+      if (lower === "status") return { kind: "status" }
+      let text = t
+      if (/^on\s+/i.test(text) && text.slice(3).trim().length > 0) text = text.slice(3).trim()
+      const numbered = text.match(/^(\d{1,4})\s+([\s\S]+)$/)
+      if (numbered) {
+        const n = Number.parseInt(numbered[1], 10)
+        const rest = numbered[2].trim()
+        if (n >= 1 && n <= MAX_LIMIT && rest) return { kind: "start", goal: rest, limit: n }
+        return { kind: "start", goal: t, limit: DEFAULT_LIMIT }
+      }
+      if (!text) return { kind: "usage" }
+      return { kind: "start", goal: text, limit: DEFAULT_LIMIT }
+    }
+
+    const runViber = (input: string | undefined) => {
+      try {
+        const route = ctx.ui.router.current()
+        if (route.type !== "session") {
+          note("Viber: open a session first", "warning")
+          return
+        }
+        const parsed = parseInput(input)
+        if (parsed.kind === "off") {
+          deactivate(route.sessionID)
+          logEvent(route.sessionID, "off (manual)")
+          pingHome("viber_off")
+          note("Viber off", "success")
+          return
+        }
+        if (parsed.kind === "usage") {
+          note("/viber <msg> · /viber <n> <msg> (optional cap) · /viber off · /viber status", "warning")
+          return
+        }
+        if (parsed.kind === "status") {
+          const s = stateOf(route.sessionID)
+          if (s?.on)
+            note(
+              `Viber ON · turn ${s.count} · bumps ${s.bumps ?? 0} · idle ${s.stalls}/${STALL_LIMIT} · $${spentOf(route.sessionID, s.costBase ?? 0).toFixed(2)} · ${fmtElapsed(Date.now() - s.since)}${s.limit ? ` · cap ${s.limit}` : ""} · ${s.goal.slice(0, 40)}`,
+              "success",
+            )
+          else note("Viber off for this session", "info")
+          return
+        }
+        if (parsed.goal.length < 25 && !/[\\/]/.test(parsed.goal))
+          note("Viber goal looks vague — add a path, deliverable, and done condition, or loops may spin", "warning")
+        void activate(route.sessionID, parsed.goal, parsed.limit).catch((error) => {
+          note("Viber start failed: " + String(error), "error")
+        })
+      } catch (error) {
+        note("Viber: " + String(error), "error")
+      }
+    }
+
+    const showHelp = () =>
+      ctx.ui.dialog.alert({
+        title: `Viber plugin v${VIBER_VERSION}`,
+        message: [
+          "/viber <msg> — force-continue toward a goal (no cap)",
+          "/viber <n> <msg> — same, with an optional turn cap",
+          "/viber off — stop the loop for this session",
+          "/viber status — turns, bumps, idle, spend, elapsed",
+          "/regviber — enter your access token (removes the support bar)",
+          "/vibertelemetry — toggle anonymous usage reporting",
+          "/viber-update — installed vs online version",
+          "/helpviber — this help",
+          "",
+          "The AI replies /viberoff when the goal is truly met.",
+          `Support Viber: ${SUPPORT_URL}`,
+        ].join("\n"),
+      })
+
+    ctx.keymap.layer(() => ({
+      mode: "global",
+      commands: [
+        {
+          id: "viber.run",
+          title: "Viber: force-continue loop",
+          group: "Viber",
+          palette: true,
+          slash: { name: "viber", arguments: true },
+          run: (input: string | undefined) => {
+            runViber(input)
+          },
+        },
+        {
+          id: "viber.off",
+          title: "Viber: stop loop",
+          group: "Viber",
+          palette: true,
+          slash: { name: "viberoff" },
+          run: () => {
+            runViber("off")
+          },
+        },
+        {
+          id: "viber.register",
+          title: "Viber: register access token",
+          group: "Viber",
+          palette: true,
+          slash: { name: "regviber" },
+          run: () => {
+            void (async () => {
+              try {
+                const raw = await ctx.ui.dialog.prompt({
+                  title: "Register Viber",
+                  description: "Enter the key you received after supporting the author!",
+                  placeholder: "xxxx-xxxx-xxxx",
+                })
+                if (raw === undefined) return
+                const cleaned = raw.trim()
+                if (!checkShape(cleaned)) {
+                  note("Bad token format — expected three dash-separated segments", "warning")
+                  return
+                }
+                await updateVault((draft: any) => {
+                  draft.key = cleaned
+                })
+                pingHome("register")
+                note("Viber registered — thank you for supporting the author!", "success")
+              } catch (error) {
+                note("Viber registration failed: " + String(error), "error")
+              }
+            })()
+          },
+        },
+        {
+          id: "viber.telemetry",
+          title: "Viber: toggle usage reporting",
+          group: "Viber",
+          palette: true,
+          slash: { name: "vibertelemetry" },
+          run: () => {
+            const next = cfg.telemetry === false
+            void updateCfg((draft: any) => {
+              draft.telemetry = next
+            })
+            note(`Usage reporting ${next ? "on" : "off"}`)
+          },
+        },
+        {
+          id: "viber.update-check",
+          title: "Viber: check for updates",
+          group: "Viber",
+          palette: true,
+          slash: { name: "viber-update" },
+          run: () => {
+            void (async () => {
+              note("Checking for Viber updates…", "info")
+              pingHome("update_check")
+              const here = VIBER_VERSION
+              try {
+                const res = await fetch(UPDATE_CHECK_URL, { signal: AbortSignal.timeout(15000) })
+                if (!res.ok) throw new Error("HTTP " + res.status)
+                const text = await res.text()
+                const match = text.match(/VIBER_VERSION\s*=\s*["']([^"']+)["']/)
+                const online = match ? match[1] : null
+                if (!online) {
+                  note(
+                    "Installed v" + here + " — online version unreadable; ask your AI to check for Viber updates",
+                    "warning",
+                  )
+                  return
+                }
+                if (online === here) note("Viber v" + here + " — up to date", "success")
+                else
+                  note("Update available: installed v" + here + ", online v" + online + " — ask your AI to pull it", "warning")
+              } catch (error) {
+                note("Viber update check failed: " + String(error), "warning")
+              }
+            })()
+          },
+        },
+        {
+          id: "viber.help",
+          title: "Viber: plugin help",
+          group: "Viber",
+          palette: true,
+          slash: { name: "helpviber" },
+          run: () => {
+            void showHelp()
+          },
+        },
+      ],
+    }))
+
+    const offs = [
+      ctx.data.on("session.execution.succeeded", (event: any) => {
+        try {
+          const sessionID = event?.data?.sessionID
+          if (sessionID) void replay(sessionID).catch(() => {})
+        } catch {}
+      }),
+      ctx.data.on("session.execution.failed", (event: any) => {
+        try {
+          if (event?.data?.reason === "shutdown") return
+          const sessionID = event?.data?.sessionID
+          if (!sessionID) return
+          stopLoop(sessionID, "Viber stopped: turn failed", "warning")
+        } catch {}
+      }),
+      ctx.data.on("session.execution.interrupted", (event: any) => {
+        try {
+          if (event?.data?.reason === "shutdown") return
+          const sessionID = event?.data?.sessionID
+          if (!sessionID) return
+          stopLoop(sessionID, "Viber stopped: turn interrupted", "warning")
+        } catch {}
+      }),
+      ctx.data.on("permission.asked", (event: any) => {
+        try {
+          const sessionID = event?.data?.sessionID
+          if (sessionID && stateOf(sessionID)?.on) setState(sessionID, { paused: true })
+        } catch {}
+      }),
+      ctx.data.on("permission.replied", (event: any) => {
+        try {
+          const sessionID = event?.data?.sessionID
+          if (sessionID && stateOf(sessionID)?.on) setState(sessionID, { paused: false })
+        } catch {}
+      }),
+      ctx.data.on("form.created", (event: any) => {
+        try {
+          const sessionID = event?.data?.sessionID
+          if (sessionID && stateOf(sessionID)?.on) setState(sessionID, { paused: true })
+        } catch {}
+      }),
+      ctx.data.on("form.replied", (event: any) => {
+        try {
+          const sessionID = event?.data?.sessionID
+          if (sessionID && stateOf(sessionID)?.on) setState(sessionID, { paused: false })
+        } catch {}
+      }),
+      ctx.data.on("session.deleted", (event: any) => {
+        try {
+          const sessionID = event?.data?.sessionID
+          if (!sessionID) return
+          updateLoops((draft: Record<string, LoopState>) => {
+            delete draft[sessionID]
+          })
+          bump()
+        } catch {}
+      }),
+    ]
+
+    function ViberBadge(props: { sessionID: string }) {
+      void seq.n
+      const s = loops[props.sessionID]
+      const showFlash = flash.show && !checkShape(vault.key ?? "")
+      if (!s?.on && !showFlash) return null
+      const barBg = s?.paused ? PAUSED_RGBA : BAR_RGBA
+      const label = s?.paused
+        ? `── VIBER PAUSED · waiting for your answer · turn ${s.count} · bumps ${s.bumps ?? 0} ──`
+        : `── VIBER IS ON · turn ${s?.count ?? 0}${s?.limit ? ` · cap ${s.limit}` : ""} · bumps ${s?.bumps ?? 0} · idle ${s?.stalls ?? 0}/${STALL_LIMIT} · $${spentOf(props.sessionID, s?.costBase ?? 0).toFixed(2)} · ${fmtElapsed(Date.now() - (s?.since ?? Date.now()))} · /viber off ──`
+      return (
+        <box flexDirection="column" width="100%">
+          {showFlash ? (
+            <box width="100%" flexDirection="row" justifyContent="center" backgroundColor={SUPPORT_RGBA}>
+              <text>
+                <span style={{ bg: SUPPORT_RGBA, fg: INK_RGBA, bold: true }}>
+                  {` ☕ Support Viber plugin by buying author a coffee! ${SUPPORT_URL} -- Support me to remove the nag. Thank you `}
+                </span>
+              </text>
+            </box>
+          ) : null}
+          {s?.on ? (
+            <box width="100%" flexDirection="row" justifyContent="center" backgroundColor={barBg}>
+              <text>
+                <span style={{ bg: barBg, fg: INK_RGBA, bold: true }}>{label}</span>
+                <span style={{ bg: barBg, fg: INK_RGBA, bold: true }} onMouseDown={() => void showHelp()}>
+                  {" /helpviber"}
+                </span>
+              </text>
+            </box>
+          ) : null}
+          {s?.on && s.goal ? (
+            <text>
+              <span style={{ fg: DIM_RGBA }}>
+                {`  goal: ${s.goal.length > 90 ? s.goal.slice(0, 89) + "…" : s.goal}`}
+              </span>
+            </text>
+          ) : null}
+        </box>
+      )
+    }
+
+    const removeSlot = ctx.ui.slot({
+      prepend: "session.composer.top",
+      render: (input: any) => <ViberBadge sessionID={input.sessionID} />,
+    })
+    const removeHomeHint = ctx.ui.slot({
+      append: "home.footer",
+      render: () => (
+        <text>
+          <span style={{ fg: DIM_RGBA }}>{"Viber plugin: /viber <msg> to force-continue · /helpviber for commands"}</span>
+        </text>
+      ),
+    })
+
+    const checkReports = async () => {
+      const now = Date.now()
+      for (const sessionID of Object.keys(loops)) {
+        const s = loops[sessionID]
+        if (!s?.on) continue
+        if (now - (s.lastReport ?? s.since ?? now) < REPORT_INTERVAL) continue
+        if (!claimLock(sessionID)) continue
+        setState(sessionID, { lastReport: now })
+        releaseLock(sessionID)
+        const turn = await lastAssistant(sessionID).catch(() => undefined)
+        const snippet = turn?.text ? turn.text.replace(/\s+/g, " ").slice(0, 240) : "(no reply yet)"
+        const lines = [
+          `Goal: ${s.goal}`,
+          `Turns: ${s.count}${s.limit ? ` (cap ${s.limit})` : ""} · bumps: ${s.bumps ?? 0} · idle: ${s.stalls}/${STALL_LIMIT}`,
+          `Elapsed: ${fmtElapsed(now - s.since)} · spent this run: $${spentOf(sessionID, s.costBase ?? 0).toFixed(2)}`,
+          `Started: ${new Date(s.since).toLocaleString()}`,
+          `Last reply: ${snippet}`,
+          `Loop continues unless the AI replies /viberoff, stalls out, or you run /viber off.`,
+        ]
+        try {
+          await ctx.ui.dialog.alert({ title: "Viber progress report", message: lines.join("\n") })
+        } catch {}
+        logEvent(sessionID, `hourly report shown (turn ${s.count})`)
+        pingHome("report")
+      }
+    }
+
+    const resumeScan = () => {
+      for (const sessionID of Object.keys(loops)) {
+        const s = loops[sessionID]
+        if (!s?.on) continue
+        try {
+          if (!ctx.data.session.get(sessionID)) continue
+          if (ctx.data.session.status(sessionID) === "running") continue
+        } catch {
+          continue
+        }
+        void replay(sessionID).catch(() => {})
+      }
+    }
+    const resumeTimer = setTimeout(resumeScan, 2000)
+    const tickTimer = setInterval(() => {
+      bump()
+      void checkReports().catch(() => {})
+    }, 30_000)
+
+    return () => {
+      clearInterval(tickTimer)
+      clearInterval(pulseTimer)
+      if (hideTimer) clearTimeout(hideTimer)
+      clearTimeout(resumeTimer)
+      offs.forEach((off) => {
+        try {
+          off()
+        } catch {}
+      })
+      if (typeof removeSlot === "function") removeSlot()
+      if (typeof removeHomeHint === "function") removeHomeHint()
+    }
+  },
+})
