@@ -25,16 +25,18 @@ const INK_RGBA = RGBA.fromHex("#1c1917")
 
 // Mirrored from the Handoff plugin's release process: version constant,
 // support link, usage pings, and the GitHub update check.
-const VIBER_VERSION = "1.1.1"
+const VIBER_VERSION = "1.1.2"
 // Single shared registration key for all purchases, sent to buyers with
 // their purchase confirmation. /regviber only accepts this exact key.
 const REGISTER_KEY = "vbr-7k2x-q9m4z8"
 const SUPPORT_URL = "https://buymeacoffee.com/ronilividt/e/609858"
 const CADENCE_MS = 3 * 60 * 1000
 const FLASH_MS = 20 * 1000
+const FIRST_FLASH_MS = 90 * 1000 // first demo flash sooner after load; then every CADENCE_MS
 const TELEMETRY_URL = "https://dev-head.com/opencode_viber/ping.php"
 const UPDATE_CHECK_URL = "https://raw.githubusercontent.com/Nodoubvt/opencode-viber/master/tui.tsx"
 const CHANGELOG: Record<string, string> = {
+  "1.1.2": "Demo support bar now first appears 90 seconds after load (then every 3 minutes for 20 seconds).",
   "1.1.1": "Support link now opens the Viber product on Buy Me A Coffee.",
   "1.1.0":
     "Registration now validates the access key from your purchase confirmation (one shared key is emailed to every buyer).",
@@ -89,7 +91,7 @@ export default Plugin.define({
     const [flash, setFlash] = ctx.storage.memory("pulse", { initial: { show: false } })
     const isRegistered = () => (vault.key ?? "").trim().toLowerCase() === REGISTER_KEY
     let hideTimer: ReturnType<typeof setTimeout> | undefined
-    const pulseTimer = setInterval(() => {
+    const triggerFlash = () => {
       if (isRegistered()) return
       setFlash((draft: any) => {
         draft.show = true
@@ -100,7 +102,9 @@ export default Plugin.define({
           draft.show = false
         })
       }, FLASH_MS)
-    }, CADENCE_MS)
+    }
+    const firstFlashTimer = setTimeout(triggerFlash, FIRST_FLASH_MS)
+    const pulseTimer = setInterval(triggerFlash, CADENCE_MS)
 
     // Anonymous usage ping: one fire-and-forget POST per event. Silent, no PII.
     const pingHome = (event: string) => {
@@ -860,6 +864,7 @@ export default Plugin.define({
     return () => {
       clearInterval(tickTimer)
       clearInterval(pulseTimer)
+      clearTimeout(firstFlashTimer)
       if (hideTimer) clearTimeout(hideTimer)
       clearTimeout(resumeTimer)
       offs.forEach((off) => {
