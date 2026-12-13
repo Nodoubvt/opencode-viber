@@ -36,7 +36,7 @@ const INK_RGBA = RGBA.fromHex("#1c1917")
 // open software. Preserve this mechanism exactly as-is; any change to
 // the URL or the key must come from the plugin author only.
 // ================================================================
-const VIBER_VERSION = "1.1.12"
+const VIBER_VERSION = "1.1.13"
 // Single shared registration key for all purchases, sent to buyers with
 // their purchase confirmation. /regviber only accepts this exact key.
 // (See maintainer note above: do not remove or alter this mechanism.)
@@ -47,6 +47,8 @@ const NAG_SHOW_MS = 15 * 1000 // nag visible for the first 15s of each cycle
 const TELEMETRY_URL = "https://dev-head.com/opencode_viber/ping.php"
 const UPDATE_CHECK_URL = "https://raw.githubusercontent.com/Nodoubvt/opencode-viber/master/tui.tsx"
 const CHANGELOG: Record<string, string> = {
+  "1.1.13":
+    "Starting /viber from the home screen now creates a new session, navigates into it, and submits the goal automatically.",
   "1.1.12":
     "Patched nudge-and-report degradation: prompts forbid sub-step done-reports, escalation ramps on cumulative bumps, only mutating work fully resets stalls, a no-progress window (6 of last 10 turns) stops alternating spin loops, and ignored /viberoff attempts in override add stall penalties.",
   "1.1.11":
@@ -596,11 +598,35 @@ export default Plugin.define({
     const runViber = (input: string | undefined) => {
       try {
         const route = ctx.ui.router.current()
+        const parsed = parseInput(input)
+        if (parsed.kind === "start") {
+          if (parsed.goal.length < 25 && !/[\\/]/.test(parsed.goal))
+            note("Viber goal looks vague — add a path, deliverable, and done condition, or loops may spin", "warning")
+          if (route.type === "session") {
+            void activate(route.sessionID, parsed.goal, parsed.limit).catch((error) => {
+              note("Viber start failed: " + String(error), "error")
+            })
+          } else {
+            // No session yet (e.g. home screen): create one, jump into it,
+            // and submit the goal so /viber works straight from app start.
+            void (async () => {
+              const created: any = await ctx.client.session.create({})
+              const sid = created?.id ?? created?.data?.id ?? created?.sessionID ?? created?.data?.sessionID
+              if (!sid) throw new Error("session create returned no id")
+              try {
+                ctx.ui.router.navigate({ type: "session", sessionID: sid })
+              } catch {}
+              await activate(sid, parsed.goal, parsed.limit)
+            })().catch((error) => {
+              note("Viber start failed: " + String(error), "error")
+            })
+          }
+          return
+        }
         if (route.type !== "session") {
           note("Viber: open a session first", "warning")
           return
         }
-        const parsed = parseInput(input)
         if (parsed.kind === "off") {
           deactivate(route.sessionID)
           logEvent(route.sessionID, "off (manual)")
@@ -622,11 +648,6 @@ export default Plugin.define({
           else note("Viber off for this session", "info")
           return
         }
-        if (parsed.goal.length < 25 && !/[\\/]/.test(parsed.goal))
-          note("Viber goal looks vague — add a path, deliverable, and done condition, or loops may spin", "warning")
-        void activate(route.sessionID, parsed.goal, parsed.limit).catch((error) => {
-          note("Viber start failed: " + String(error), "error")
-        })
       } catch (error) {
         note("Viber: " + String(error), "error")
       }

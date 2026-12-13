@@ -1,6 +1,6 @@
 # Viber for OpenCode
 
-**Your AI finishes its turn. Viber sends it back to work.** Tell Viber a goal once, and every time the AI tries to hand control back, Viber re-prompts it to keep going — until the goal is truly met, or the AI is genuinely stuck. Version: **1.1.12**.
+**Your AI finishes its turn. Viber sends it back to work.** Tell Viber a goal once, and every time the AI tries to hand control back, Viber re-prompts it to keep going — until the goal is truly met, or the AI is genuinely stuck. Version: **1.1.13**.
 
 ## Install in 30 seconds
 
@@ -11,7 +11,7 @@ Tell your AI:
 That's it. It clones the plugin into your OpenCode plugins folder. Then:
 
 1. Restart OpenCode (or run `/reload`).
-2. Open a session and type `/viber <your goal>` — for example `/viber fix the failing tests in C:\my-app and run npm test until they pass`.
+2. Type `/viber <your goal>` — even straight from the home screen: Viber creates a session, jumps into it, and submits your goal. For example `/viber fix the failing tests in C:\my-app and run npm test until they pass`.
 3. Just watch the yellow badge. The AI keeps working turn after turn instead of stopping at the first reply.
 
 Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-viber` into your OpenCode `plugins` folder (`~/.config/opencode/plugins/viber` — on Windows `C:\Users\<you>\.config\opencode\plugins\viber`). Needs OpenCode V2.
@@ -58,6 +58,9 @@ Search keywords: opencode plugin, opencode tui plugin, force continue, keep work
 Once per TUI load, Viber sends one anonymous ping to its telemetry endpoint: plugin name, version, event type (load, viber_on, viber_off, register, update_check), and a random install ID generated on first run. No prompts, no paths, no personal data, and failures are silent. Reporting is on by default — turn it off any time with `/vibertelemetry`.
 
 ## Changelog
+
+### 1.1.13
+- Starting `/viber` from the home screen now creates a new session, navigates into it, and submits the goal automatically.
 
 ### 1.1.12
 - Patched nudge-and-report degradation: prompts forbid sub-step done-reports, escalation ramps on cumulative bumps, only mutating work fully resets stalls, a no-progress window (6 of last 10 turns) stops alternating spin loops, and ignored `/viberoff` attempts in override add stall penalties.
