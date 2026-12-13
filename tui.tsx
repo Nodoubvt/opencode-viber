@@ -25,7 +25,7 @@ const INK_RGBA = RGBA.fromHex("#1c1917")
 
 // Mirrored from the Handoff plugin's release process: version constant,
 // support link, usage pings, and the GitHub update check.
-const VIBER_VERSION = "1.1.5"
+const VIBER_VERSION = "1.1.6"
 // Single shared registration key for all purchases, sent to buyers with
 // their purchase confirmation. /regviber only accepts this exact key.
 const REGISTER_KEY = "vbr-7k2x-q9m4z8"
@@ -35,6 +35,8 @@ const NAG_SHOW_MS = 15 * 1000 // nag visible for the first 15s of each cycle
 const TELEMETRY_URL = "https://dev-head.com/opencode_viber/ping.php"
 const UPDATE_CHECK_URL = "https://raw.githubusercontent.com/Nodoubvt/opencode-viber/master/tui.tsx"
 const CHANGELOG: Record<string, string> = {
+  "1.1.6":
+    "Buy Me A Coffee link on the unregistered badge now follows the same 15s-on/30s-off cycle instead of staying permanently visible.",
   "1.1.5":
     "Fixed the demo support bar staying up permanently when several TUI instances run together — on/off is now clock-derived (15s on / 30s off) so all instances cycle in sync.",
   "1.1.4": "Demo support bar now cycles 15 seconds on / 30 seconds off until registered.",
@@ -795,7 +797,7 @@ export default Plugin.define({
             <box width="100%" flexDirection="row" justifyContent="center" backgroundColor={barBg}>
               <text>
                 <span style={{ bg: barBg, fg: INK_RGBA, bold: true }}>{label}</span>
-                {!isRegistered() ? (
+                {showFlash ? (
                   <span style={{ bg: barBg, fg: INK_RGBA, bold: true }} onMouseDown={() => void showSupport()}>
                     {` · ${SUPPORT_URL.replace(/^https:\/\//, "")}`}
                   </span>
