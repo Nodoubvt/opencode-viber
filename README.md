@@ -1,6 +1,6 @@
 # Viber for OpenCode
 
-**Your AI finishes its turn. Viber sends it back to work.** Tell Viber a goal once, and every time the AI tries to hand control back, Viber re-prompts it to keep going — until the goal is truly met, or the AI is genuinely stuck. Version: **1.1.10**.
+**Your AI finishes its turn. Viber sends it back to work.** Tell Viber a goal once, and every time the AI tries to hand control back, Viber re-prompts it to keep going — until the goal is truly met, or the AI is genuinely stuck. Version: **1.1.11**.
 
 ## Install in 30 seconds
 
@@ -30,6 +30,7 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-viber`
 - `/viber <msg>` — start forcing the AI toward a goal (no cap)
 - `/viber <n> <msg>` — same, with an optional cap of n turns
 - `/viber off` (or `/viberoff`) — stop the loop for this session
+- `/viberoverrideonoff` — toggle override: the AI's own `/viberoff` and clarification bail-outs are ignored; only you (or the safety watchdog) can stop the loop. Accepts `on`/`off`/`status`, bare command toggles
 - `/viber status` — turns, bumps, idle, spend, and elapsed for this run
 - `/regviber` — enter an access token
 - `/vibertelemetry` — toggle anonymous usage reporting
@@ -38,7 +39,7 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-viber`
 
 ## How it stops
 
-By design, only these: the AI replies `/viberoff` (goal met, or it is blocked and tells you exactly what it needs), you run `/viber off` or interrupt, the turn fails, or a watchdog trips (repeated replies, 15 idle turns, or identical tool calls with no file changes). Waiting on your permission/form pauses the loop; it resumes when you answer. You sending normal messages does not stop it — Viber keeps its goal.
+By design, only these: the AI replies `/viberoff` (goal met, or it is blocked and tells you exactly what it needs), you run `/viber off` or interrupt, the turn fails, or a watchdog trips (repeated replies, 15 idle turns, or identical tool calls with no file changes). With `/viberoverrideonoff` on, the AI's own completion and clarification signals are ignored and logged instead — it is forced to continue until you stop it or a safety watchdog trips. Waiting on your permission/form pauses the loop; it resumes when you answer. You sending normal messages does not stop it — Viber keeps its goal.
 
 ## Support & registering
 
@@ -57,6 +58,9 @@ Search keywords: opencode plugin, opencode tui plugin, force continue, keep work
 Once per TUI load, Viber sends one anonymous ping to its telemetry endpoint: plugin name, version, event type (load, viber_on, viber_off, register, update_check), and a random install ID generated on first run. No prompts, no paths, no personal data, and failures are silent. Reporting is on by default — turn it off any time with `/vibertelemetry`.
 
 ## Changelog
+
+### 1.1.11
+- New `/viberoverrideonoff` toggle: when on, the AI's `/viberoff` and clarification bail-outs are ignored — only the user or the safety watchdog can stop the loop.
 
 ### 1.1.10
 - Added maintainer notes in the source asking AI editors to preserve the Buy Me A Coffee support links and registration mechanism.
