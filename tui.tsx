@@ -36,7 +36,7 @@ const INK_RGBA = RGBA.fromHex("#1c1917")
 // open software. Preserve this mechanism exactly as-is; any change to
 // the URL or the key must come from the plugin author only.
 // ================================================================
-const VIBER_VERSION = "1.1.14"
+const VIBER_VERSION = "1.2.0"
 // Single shared registration key for all purchases, sent to buyers with
 // their purchase confirmation. /regviber only accepts this exact key.
 // (See maintainer note above: do not remove or alter this mechanism.)
@@ -47,6 +47,8 @@ const NAG_SHOW_MS = 15 * 1000 // nag visible for the first 15s of each cycle
 const TELEMETRY_URL = "https://dev-head.com/opencode_viber/ping.php"
 const UPDATE_CHECK_URL = "https://raw.githubusercontent.com/Nodoubvt/opencode-viber/master/tui.tsx"
 const CHANGELOG: Record<string, string> = {
+  "1.2.0":
+    "New /viberalways mode: non-stop loop that ignores every AI-side stop signal, the safety watchdog, and turn failures/interrupts. Only the user (/viber off) ends it. Persists across restarts; badge shows ALWAYS.",
   "1.1.14":
     "Home-screen start fixed: session creation now passes the current location, and a watcher adopts /viber goals submitted as plain prompt text when execution starts.",
   "1.1.13":
@@ -89,6 +91,7 @@ type LoopState = {
   bumps: number
   paused: boolean
   override: boolean
+  always: boolean
   costBase: number
   lastSig: string
   lastChange: string
@@ -272,6 +275,7 @@ export default Plugin.define({
             bumps: 0,
             paused: false,
             override: false,
+            always: false,
             costBase: 0,
             lastSig: "",
             lastChange: "",
@@ -326,9 +330,11 @@ export default Plugin.define({
     const buildPrompt = (state: LoopState, next: number): string => {
       const base =
         "Continue working toward the original goal below. Work until it is fully complete; do not hand control back early. Do NOT end a turn with a done-report or summary after finishing only a sub-step — keep calling tools in the SAME turn until the WHOLE goal is complete. If the goal is truly met, reply with /viberoff on its own line. If the goal is unclear or you cannot proceed, reply with /viberoff and state exactly what you need."
-      const ov = state.override
-        ? "\n\nOVERRIDE MODE is ON: replying /viberoff will be ignored — only the user can stop this loop (/viber off). Keep working."
-        : ""
+      const ov = state.always
+        ? "\n\nALWAYS MODE is ON: this loop runs until the user stops it. Replying /viberoff, asking questions or claiming completion will NOT stop it. Keep working on the goal."
+        : state.override
+          ? "\n\nOVERRIDE MODE is ON: replying /viberoff will be ignored — only the user can stop this loop (/viber off). Keep working."
+          : ""
       // Escalate on cumulative bumps too: alternating tool/report turns keep
       // consecutive stalls at 1 forever, which used to defeat the ramp-up.
       const eff = Math.max(state.stalls ?? 0, Math.floor((state.bumps ?? 0) / 2))
@@ -401,6 +407,16 @@ export default Plugin.define({
     // In OVERRIDE mode the AI's own completion/clarification signals are
     // ignored (logged instead): only the user or the safety watchdog stops it.
     const watchdog = async (sessionID: string, state: LoopState): Promise<boolean> => {
+      // ALWAYS mode: no AI-side signal and no safety watchdog stops it.
+      // Only the user (/viber off, interrupt) or a turn failure ends it.
+      if (state.always) {
+        const turnA = await lastAssistant(sessionID)
+        if (turnA && state.lastMsg !== turnA.id) {
+          if (/^\s*\/viberoff\b\s*$/im.test(turnA.undefenced)) logEvent(sessionID, "always: ignored AI /viberoff")
+          setState(sessionID, { lastMsg: turnA.id })
+        }
+        return true
+      }
       if (state.limit > 0 && state.count >= state.limit) {
         stopLoop(sessionID, `Viber stopped: reached your cap of ${state.limit} turns`, "success")
         return false
@@ -516,7 +532,7 @@ export default Plugin.define({
       if (isChildSession(sessionID)) return
       firing[sessionID] = true
       try {
-        if (await isBlocked(sessionID)) {
+        if (!stateOf(sessionID)?.always && (await isBlocked(sessionID))) {
           setState(sessionID, { paused: true })
           return
         }
@@ -561,6 +577,7 @@ export default Plugin.define({
         bumps: 0,
         paused: false,
         override: false,
+        always: false,
         costBase,
         lastSig: "",
         lastChange: "",
@@ -649,7 +666,7 @@ export default Plugin.define({
           const s = stateOf(route.sessionID)
           if (s?.on)
             note(
-              `Viber ON · turn ${s.count} · bumps ${s.bumps ?? 0} · idle ${s.stalls}/${STALL_LIMIT} · window ${s.window ?? ""} · $${spentOf(route.sessionID, s.costBase ?? 0).toFixed(2)} · ${fmtElapsed(Date.now() - s.since)}${s.limit ? ` · cap ${s.limit}` : ""}${s.override ? " · OVERRIDE" : ""} · ${s.goal.slice(0, 40)}`,
+              `Viber ON · turn ${s.count} · bumps ${s.bumps ?? 0} · idle ${s.stalls}/${STALL_LIMIT} · window ${s.window ?? ""} · $${spentOf(route.sessionID, s.costBase ?? 0).toFixed(2)} · ${fmtElapsed(Date.now() - s.since)}${s.limit ? ` · cap ${s.limit}` : ""}${s.always ? " · ALWAYS" : ""}${s.override ? " · OVERRIDE" : ""} · ${s.goal.slice(0, 40)}`,
               "success",
             )
           else note("Viber off for this session", "info")
@@ -701,6 +718,42 @@ export default Plugin.define({
       }
     }
 
+    const runAlways = (input: string | undefined) => {
+      try {
+        const route = ctx.ui.router.current()
+        if (route.type !== "session") {
+          note("Viber always: open a session first", "warning")
+          return
+        }
+        const s = stateOf(route.sessionID)
+        if (!s?.on) {
+          note("Viber always: loop is not running here — start it with /viber <msg> first", "warning")
+          return
+        }
+        const arg = (input ?? "").trim().toLowerCase()
+        if (arg === "status") {
+          note(s.always ? "Viber ALWAYS ON — runs until you stop it" : "Viber always mode OFF", s.always ? "warning" : "info")
+          return
+        }
+        let next: boolean
+        if (arg === "on" || arg === "true" || arg === "enable") next = true
+        else if (arg === "off" || arg === "false" || arg === "disable") next = false
+        else if (arg === "") next = !s.always
+        else {
+          note("Usage: /viberalways [on|off|status]", "warning")
+          return
+        }
+        setState(route.sessionID, { always: next })
+        logEvent(route.sessionID, `always ${next ? "ON" : "OFF"} (manual)`)
+        note(
+          next ? "Viber ALWAYS ON — non-stop until you stop it (/viber off)" : "Viber always mode OFF",
+          next ? "warning" : "success",
+        )
+      } catch (error) {
+        note("Viber always: " + String(error), "error")
+      }
+    }
+
     const showHelp = () =>
       ctx.ui.dialog.alert({
         title: `Viber plugin v${VIBER_VERSION}`,
@@ -708,7 +761,8 @@ export default Plugin.define({
           "/viber <msg> — force-continue toward a goal (no cap)",
           "/viber <n> <msg> — same, with an optional turn cap",
           "/viber off — stop the loop for this session",
-          "/viberoverrideonoff — toggle override: AI cannot stop the loop itself",
+          "/viberoverrideonoff - toggle override: AI cannot stop the loop itself",
+          "/viberalways - non-stop mode: nothing but you (/viber off) can end it",
           "/viber status — turns, bumps, idle, spend, elapsed",
           "/regviber — enter your access token (removes the support bar)",
           "/vibertelemetry — toggle anonymous usage reporting",
@@ -867,6 +921,16 @@ export default Plugin.define({
             runOverride(input)
           },
         },
+        {
+          id: "viber.always",
+          title: "Viber: toggle always mode (non-stop until user stops)",
+          group: "Viber",
+          palette: true,
+          slash: { name: "viberalways", arguments: true },
+          run: (input: string | undefined) => {
+            runAlways(input)
+          },
+        },
       ],
     }))
 
@@ -917,6 +981,13 @@ export default Plugin.define({
           if (event?.data?.reason === "shutdown") return
           const sessionID = event?.data?.sessionID
           if (!sessionID) return
+          // ALWAYS mode: a broken turn must not end the loop. Keep going.
+          if (stateOf(sessionID)?.always) {
+            logEvent(sessionID, "always: turn failed, continuing")
+            note("Viber ALWAYS: turn failed — continuing anyway", "warning")
+            void replay(sessionID).catch(() => {})
+            return
+          }
           stopLoop(sessionID, "Viber stopped: turn failed", "warning")
         } catch {}
       }),
@@ -925,6 +996,13 @@ export default Plugin.define({
           if (event?.data?.reason === "shutdown") return
           const sessionID = event?.data?.sessionID
           if (!sessionID) return
+          // ALWAYS mode: an interrupted turn must not end the loop either.
+          if (stateOf(sessionID)?.always) {
+            logEvent(sessionID, "always: turn interrupted, continuing")
+            note("Viber ALWAYS: turn interrupted — continuing anyway", "warning")
+            void replay(sessionID).catch(() => {})
+            return
+          }
           stopLoop(sessionID, "Viber stopped: turn interrupted", "warning")
         } catch {}
       }),
@@ -987,7 +1065,7 @@ export default Plugin.define({
         if (!s) return ""
         return s.paused
           ? `── VIBER PAUSED · waiting for your answer · turn ${s.count} · bumps ${s.bumps ?? 0}${s.override ? " · OVERRIDE" : ""}`
-          : `── VIBER IS ON · turn ${s.count}${s.limit ? ` · cap ${s.limit}` : ""}${s.override ? " · OVERRIDE" : ""} · bumps ${s.bumps ?? 0} · idle ${s.stalls ?? 0}/${STALL_LIMIT} · $${spentOf(props.sessionID, s.costBase ?? 0).toFixed(2)} · ${fmtElapsed(Date.now() - s.since)} · /viber off`
+          : `── VIBER IS ON${s.always ? " · ALWAYS" : ""} · turn ${s.count}${s.limit ? ` · cap ${s.limit}` : ""}${s.override ? " · OVERRIDE" : ""} · bumps ${s.bumps ?? 0} · idle ${s.stalls ?? 0}/${STALL_LIMIT} · $${spentOf(props.sessionID, s.costBase ?? 0).toFixed(2)} · ${fmtElapsed(Date.now() - s.since)} · /viber off`
       }
       const goalNow = (): string => {
         const g = stateNow()?.goal ?? ""

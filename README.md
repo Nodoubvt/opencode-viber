@@ -1,6 +1,6 @@
 # Viber for OpenCode
 
-**Your AI finishes its turn. Viber sends it back to work.** Tell Viber a goal once, and every time the AI tries to hand control back, Viber re-prompts it to keep going — until the goal is truly met, or the AI is genuinely stuck. Version: **1.1.14**.
+**Your AI finishes its turn. Viber sends it back to work.** Tell Viber a goal once, and every time the AI tries to hand control back, Viber re-prompts it to keep going — until the goal is truly met, or the AI is genuinely stuck. Version: **1.2.0**.
 
 ## Install in 30 seconds
 
@@ -31,6 +31,7 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-viber`
 - `/viber <n> <msg>` — same, with an optional cap of n turns
 - `/viber off` (or `/viberoff`) — stop the loop for this session
 - `/viberoverrideonoff` — toggle override: the AI's own `/viberoff` and clarification bail-outs are ignored; only you (or the safety watchdog) can stop the loop. Accepts `on`/`off`/`status`, bare command toggles
+- `/viberalways` — non-stop mode: ignores every AI-side stop signal, the safety watchdog, and turn failures/interrupts; only you (`/viber off`) ends it. Persists across restarts. Accepts `on`/`off`/`status`, bare command toggles
 - `/viber status` — turns, bumps, idle, spend, and elapsed for this run
 - `/regviber` — enter an access token
 - `/vibertelemetry` — toggle anonymous usage reporting
@@ -58,6 +59,9 @@ Search keywords: opencode plugin, opencode tui plugin, force continue, keep work
 Once per TUI load, Viber sends one anonymous ping to its telemetry endpoint: plugin name, version, event type (load, viber_on, viber_off, register, update_check), and a random install ID generated on first run. No prompts, no paths, no personal data, and failures are silent. Reporting is on by default — turn it off any time with `/vibertelemetry`.
 
 ## Changelog
+
+### 1.2.0
+- New `/viberalways` mode: non-stop loop that ignores every AI-side stop signal, the safety watchdog, and turn failures/interrupts. Only the user (`/viber off`) ends it. Persists across restarts; badge shows ALWAYS.
 
 ### 1.1.14
 - Home-screen start fixed: session creation now passes the current location, and a watcher adopts `/viber` goals submitted as plain prompt text when execution starts.
