@@ -1,6 +1,6 @@
 # Viber for OpenCode
 
-**Your AI finishes its turn. Viber sends it back to work.** Tell Viber a goal once, and every time the AI tries to hand control back, Viber re-prompts it to keep going — until the goal is truly met, or the AI is genuinely stuck. Version: **1.1.7**.
+**Your AI finishes its turn. Viber sends it back to work.** Tell Viber a goal once, and every time the AI tries to hand control back, Viber re-prompts it to keep going — until the goal is truly met, or the AI is genuinely stuck. Version: **1.1.8**.
 
 ## Install in 30 seconds
 
@@ -21,7 +21,6 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-viber`
 - **Force-continue loop.** `/viber <msg>` re-sends your goal as a continuation prompt every time a turn ends — no turn cap and no time limit by default, so a job can run for hours or all day.
 - **A progress watchdog, not a counter.** The loop stops when the goal is actually met (the AI replies `/viberoff`), when the AI asks for clarification, when it repeats near-identical replies, when it makes no tool calls and no file changes for 15 straight turns, or when it repeats the same tool calls with no changes. Nudges get firmer the longer it stalls: first a reminder, then "act now," then "change approach and execute one sub-step."
 - **A live badge.** Burnt-yellow bar showing turn count, **bumps** (how many times a would-be stop was nudged back into service), the idle meter (`idle k/15`), dollars spent this run, and elapsed time. It turns gray with `VIBER PAUSED` while the AI waits on your permission or answer.
-- **Hourly progress report.** Once an hour a pop-up summarizes the goal, turns, bumps, idle state, spend, elapsed time, and the AI's last reply. Dismiss it and work continues.
 - **Survives restarts.** If OpenCode closes mid-run, Viber resumes the loop on its own when it loads again.
 - **A stop log.** Every activation, bump, and stop reason is appended to `viber.log` in the OS temp `opencode-viber` folder, so a run that ended at 3 a.m. can explain itself.
 - **Help everywhere.** Type `/helpviber` any time for the full command list. The home screen tells you exactly that.
@@ -51,13 +50,16 @@ Run `/viber-update` inside OpenCode for an instant installed-vs-online compariso
 
 ## Find this plugin
 
-Search keywords: opencode plugin, opencode tui plugin, force continue, keep working, loop prompt, autonomous loop, goal loop, runaway detection, stall detection, progress watchdog, hourly progress report, slash commands, long-running task.
+Search keywords: opencode plugin, opencode tui plugin, force continue, keep working, loop prompt, autonomous loop, goal loop, runaway detection, stall detection, progress watchdog, slash commands, long-running task.
 
 ## Privacy
 
-Once per TUI load, Viber sends one anonymous ping to its telemetry endpoint: plugin name, version, event type (load, viber_on, viber_off, register, report, update_check), and a random install ID generated on first run. No prompts, no paths, no personal data, and failures are silent. Reporting is on by default — turn it off any time with `/vibertelemetry`.
+Once per TUI load, Viber sends one anonymous ping to its telemetry endpoint: plugin name, version, event type (load, viber_on, viber_off, register, update_check), and a random install ID generated on first run. No prompts, no paths, no personal data, and failures are silent. Reporting is on by default — turn it off any time with `/vibertelemetry`.
 
 ## Changelog
+
+### 1.1.8
+- Removed the pop-up progress report — a modal dialog blocked the TUI and interrupted Vibe continue mode.
 
 ### 1.1.7
 - Fixed the demo nag cycle: badge values now compute inside JSX expressions so the 15s-on/30s-off phase re-evaluates on the 5s tick instead of freezing at mount.

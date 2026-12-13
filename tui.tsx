@@ -17,7 +17,6 @@ const MAX_LIMIT = 1000 // only used when the user explicitly sets a cap
 const STALL_LIMIT = 15 // consecutive no-progress turns before stopping
 const REPEAT_LIMIT = 3 // consecutive near-identical stalled replies before stopping
 const TOOL_REPEAT_LIMIT = 4 // consecutive identical tool-call turns with no file change
-const REPORT_INTERVAL = 60 * 60_000 // hourly pop-up progress report while a loop runs
 const BAR_RGBA = RGBA.fromHex("#b8860b")
 const PAUSED_RGBA = RGBA.fromHex("#71717a")
 const SUPPORT_RGBA = RGBA.fromHex("#fbbf24")
@@ -25,7 +24,7 @@ const INK_RGBA = RGBA.fromHex("#1c1917")
 
 // Mirrored from the Handoff plugin's release process: version constant,
 // support link, usage pings, and the GitHub update check.
-const VIBER_VERSION = "1.1.7"
+const VIBER_VERSION = "1.1.8"
 // Single shared registration key for all purchases, sent to buyers with
 // their purchase confirmation. /regviber only accepts this exact key.
 const REGISTER_KEY = "vbr-7k2x-q9m4z8"
@@ -35,6 +34,7 @@ const NAG_SHOW_MS = 15 * 1000 // nag visible for the first 15s of each cycle
 const TELEMETRY_URL = "https://dev-head.com/opencode_viber/ping.php"
 const UPDATE_CHECK_URL = "https://raw.githubusercontent.com/Nodoubvt/opencode-viber/master/tui.tsx"
 const CHANGELOG: Record<string, string> = {
+  "1.1.8": "Removed the pop-up progress report — a modal dialog blocked the TUI and interrupted Vibe continue mode.",
   "1.1.7":
     "Fixed the demo nag cycle: badge values now compute inside JSX expressions so the 15s-on/30s-off phase re-evaluates on the 5s tick instead of freezing at mount.",
   "1.1.6":
@@ -853,33 +853,6 @@ export default Plugin.define({
       ),
     })
 
-    const checkReports = async () => {
-      const now = Date.now()
-      for (const sessionID of Object.keys(loops)) {
-        const s = loops[sessionID]
-        if (!s?.on) continue
-        if (now - (s.lastReport ?? s.since ?? now) < REPORT_INTERVAL) continue
-        if (!claimLock(sessionID)) continue
-        setState(sessionID, { lastReport: now })
-        releaseLock(sessionID)
-        const turn = await lastAssistant(sessionID).catch(() => undefined)
-        const snippet = turn?.text ? turn.text.replace(/\s+/g, " ").slice(0, 240) : "(no reply yet)"
-        const lines = [
-          `Goal: ${s.goal}`,
-          `Turns: ${s.count}${s.limit ? ` (cap ${s.limit})` : ""} · bumps: ${s.bumps ?? 0} · idle: ${s.stalls}/${STALL_LIMIT}`,
-          `Elapsed: ${fmtElapsed(now - s.since)} · spent this run: $${spentOf(sessionID, s.costBase ?? 0).toFixed(2)}`,
-          `Started: ${new Date(s.since).toLocaleString()}`,
-          `Last reply: ${snippet}`,
-          `Loop continues unless the AI replies /viberoff, stalls out, or you run /viber off.`,
-        ]
-        try {
-          await ctx.ui.dialog.alert({ title: "Viber progress report", message: lines.join("\n") })
-        } catch {}
-        logEvent(sessionID, `hourly report shown (turn ${s.count})`)
-        pingHome("report")
-      }
-    }
-
     const resumeScan = () => {
       for (const sessionID of Object.keys(loops)) {
         const s = loops[sessionID]
@@ -896,7 +869,6 @@ export default Plugin.define({
     const resumeTimer = setTimeout(resumeScan, 2000)
     const tickTimer = setInterval(() => {
       bump() // 5s tick re-renders the badge so the clock-derived nag phase + elapsed stay current
-      void checkReports().catch(() => {})
     }, 5_000)
 
     return () => {
