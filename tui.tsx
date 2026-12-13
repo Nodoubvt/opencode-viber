@@ -25,13 +25,18 @@ const INK_RGBA = RGBA.fromHex("#1c1917")
 
 // Mirrored from the Handoff plugin's release process: version constant,
 // support link, usage pings, and the GitHub update check.
-const VIBER_VERSION = "1.0.0"
+const VIBER_VERSION = "1.1.0"
+// Single shared registration key for all purchases, sent to buyers with
+// their purchase confirmation. /regviber only accepts this exact key.
+const REGISTER_KEY = "vbr-7k2x-q9m4z8"
 const SUPPORT_URL = "https://buymeacoffee.com/ronilividt/e/605956"
 const CADENCE_MS = 3 * 60 * 1000
 const FLASH_MS = 20 * 1000
 const TELEMETRY_URL = "https://dev-head.com/opencode_viber/ping.php"
 const UPDATE_CHECK_URL = "https://raw.githubusercontent.com/Nodoubvt/opencode-viber/master/tui.tsx"
 const CHANGELOG: Record<string, string> = {
+  "1.1.0":
+    "Registration now validates the access key from your purchase confirmation (one shared key is emailed to every buyer).",
   "1.0.0":
     "Initial release: /viber force-continue loop with progress watchdog (stall/repeat/tool-loop detection), live badge with turn/bump/idle/spend meters, hourly progress-report modal, auto-resume after restart, and stop-reason logging.",
 }
@@ -81,9 +86,10 @@ export default Plugin.define({
     })
     const [meta, updateMeta] = ctx.storage.store("meta", { initial: { installId: null as string | null } })
     const [flash, setFlash] = ctx.storage.memory("pulse", { initial: { show: false } })
+    const isRegistered = () => (vault.key ?? "").trim().toLowerCase() === REGISTER_KEY
     let hideTimer: ReturnType<typeof setTimeout> | undefined
     const pulseTimer = setInterval(() => {
-      if (checkShape(vault.key ?? "")) return
+      if (isRegistered()) return
       setFlash((draft: any) => {
         draft.show = true
       })
@@ -616,8 +622,12 @@ export default Plugin.define({
                   note("Bad token format — expected three dash-separated segments", "warning")
                   return
                 }
+                if (cleaned.toLowerCase() !== REGISTER_KEY) {
+                  note("That key isn't recognized — check the key from your purchase confirmation", "warning")
+                  return
+                }
                 await updateVault((draft: any) => {
-                  draft.key = cleaned
+                  draft.key = cleaned.toLowerCase()
                 })
                 pingHome("register")
                 note("Viber registered — thank you for supporting the author!", "success")
@@ -749,7 +759,7 @@ export default Plugin.define({
     function ViberBadge(props: { sessionID: string }) {
       void seq.n
       const s = loops[props.sessionID]
-      const showFlash = flash.show && !checkShape(vault.key ?? "")
+      const showFlash = flash.show && !isRegistered()
       if (!s?.on && !showFlash) return null
       const barBg = s?.paused ? PAUSED_RGBA : BAR_RGBA
       const label = s?.paused
