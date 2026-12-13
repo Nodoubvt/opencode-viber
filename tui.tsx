@@ -25,7 +25,7 @@ const INK_RGBA = RGBA.fromHex("#1c1917")
 
 // Mirrored from the Handoff plugin's release process: version constant,
 // support link, usage pings, and the GitHub update check.
-const VIBER_VERSION = "1.1.6"
+const VIBER_VERSION = "1.1.7"
 // Single shared registration key for all purchases, sent to buyers with
 // their purchase confirmation. /regviber only accepts this exact key.
 const REGISTER_KEY = "vbr-7k2x-q9m4z8"
@@ -35,6 +35,8 @@ const NAG_SHOW_MS = 15 * 1000 // nag visible for the first 15s of each cycle
 const TELEMETRY_URL = "https://dev-head.com/opencode_viber/ping.php"
 const UPDATE_CHECK_URL = "https://raw.githubusercontent.com/Nodoubvt/opencode-viber/master/tui.tsx"
 const CHANGELOG: Record<string, string> = {
+  "1.1.7":
+    "Fixed the demo nag cycle: badge values now compute inside JSX expressions so the 15s-on/30s-off phase re-evaluates on the 5s tick instead of freezing at mount.",
   "1.1.6":
     "Buy Me A Coffee link on the unregistered badge now follows the same 15s-on/30s-off cycle instead of staying permanently visible.",
   "1.1.5":
@@ -767,18 +769,38 @@ export default Plugin.define({
       }),
     ]
 
+    // All dynamic values are computed INSIDE JSX expressions below. Solid
+    // only re-runs JSX expressions when tracked signals change — plain consts
+    // in the component body are evaluated once and would freeze the nag
+    // phase, label, and counters. Every helper reads seq (the 5s tick) so
+    // its calling expression re-evaluates on each tick.
     function ViberBadge(props: { sessionID: string }) {
-      void seq.n
-      const s = loops[props.sessionID]
-      const showFlash = nagVisible()
-      if (!s?.on && !showFlash) return null
-      const barBg = s?.paused ? PAUSED_RGBA : BAR_RGBA
-      const label = s?.paused
-        ? `── VIBER PAUSED · waiting for your answer · turn ${s.count} · bumps ${s.bumps ?? 0}`
-        : `── VIBER IS ON · turn ${s?.count ?? 0}${s?.limit ? ` · cap ${s.limit}` : ""} · bumps ${s?.bumps ?? 0} · idle ${s?.stalls ?? 0}/${STALL_LIMIT} · $${spentOf(props.sessionID, s?.costBase ?? 0).toFixed(2)} · ${fmtElapsed(Date.now() - (s?.since ?? Date.now()))} · /viber off`
+      const tick = () => {
+        void seq.n
+      }
+      const stateNow = (): LoopState | undefined => {
+        tick()
+        return loops[props.sessionID] as LoopState | undefined
+      }
+      const flashNow = (): boolean => {
+        tick()
+        return nagVisible()
+      }
+      const barBgNow = () => (stateNow()?.paused ? PAUSED_RGBA : BAR_RGBA)
+      const labelNow = (): string => {
+        const s = stateNow()
+        if (!s) return ""
+        return s.paused
+          ? `── VIBER PAUSED · waiting for your answer · turn ${s.count} · bumps ${s.bumps ?? 0}`
+          : `── VIBER IS ON · turn ${s.count}${s.limit ? ` · cap ${s.limit}` : ""} · bumps ${s.bumps ?? 0} · idle ${s.stalls ?? 0}/${STALL_LIMIT} · $${spentOf(props.sessionID, s.costBase ?? 0).toFixed(2)} · ${fmtElapsed(Date.now() - s.since)} · /viber off`
+      }
+      const goalNow = (): string => {
+        const g = stateNow()?.goal ?? ""
+        return `  goal: ${g.length > 90 ? g.slice(0, 89) + "…" : g}`
+      }
       return (
         <box flexDirection="column" width="100%">
-          {showFlash ? (
+          {flashNow() ? (
             <box width="100%" flexDirection="row" justifyContent="center" backgroundColor={SUPPORT_RGBA}>
               <text>
                 <span style={{ bg: SUPPORT_RGBA, fg: INK_RGBA, bold: true }}>
@@ -793,27 +815,25 @@ export default Plugin.define({
               </text>
             </box>
           ) : null}
-          {s?.on ? (
-            <box width="100%" flexDirection="row" justifyContent="center" backgroundColor={barBg}>
+          {stateNow()?.on ? (
+            <box width="100%" flexDirection="row" justifyContent="center" backgroundColor={barBgNow()}>
               <text>
-                <span style={{ bg: barBg, fg: INK_RGBA, bold: true }}>{label}</span>
-                {showFlash ? (
-                  <span style={{ bg: barBg, fg: INK_RGBA, bold: true }} onMouseDown={() => void showSupport()}>
+                <span style={{ bg: barBgNow(), fg: INK_RGBA, bold: true }}>{labelNow()}</span>
+                {flashNow() ? (
+                  <span style={{ bg: barBgNow(), fg: INK_RGBA, bold: true }} onMouseDown={() => void showSupport()}>
                     {` · ${SUPPORT_URL.replace(/^https:\/\//, "")}`}
                   </span>
                 ) : null}
-                <span style={{ bg: barBg, fg: INK_RGBA, bold: true }} onMouseDown={() => void showHelp()}>
+                <span style={{ bg: barBgNow(), fg: INK_RGBA, bold: true }} onMouseDown={() => void showHelp()}>
                   {" /helpviber"}
                 </span>
-                <span style={{ bg: barBg, fg: INK_RGBA, bold: true }}>{" ──"}</span>
+                <span style={{ bg: barBgNow(), fg: INK_RGBA, bold: true }}>{" ──"}</span>
               </text>
             </box>
           ) : null}
-          {s?.on && s.goal ? (
+          {stateNow()?.on && stateNow()?.goal ? (
             <text>
-              <span style={{ fg: DIM_RGBA }}>
-                {`  goal: ${s.goal.length > 90 ? s.goal.slice(0, 89) + "…" : s.goal}`}
-              </span>
+              <span style={{ fg: DIM_RGBA }}>{goalNow()}</span>
             </text>
           ) : null}
         </box>
