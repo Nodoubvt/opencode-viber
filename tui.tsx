@@ -25,17 +25,18 @@ const INK_RGBA = RGBA.fromHex("#1c1917")
 
 // Mirrored from the Handoff plugin's release process: version constant,
 // support link, usage pings, and the GitHub update check.
-const VIBER_VERSION = "1.1.3"
+const VIBER_VERSION = "1.1.4"
 // Single shared registration key for all purchases, sent to buyers with
 // their purchase confirmation. /regviber only accepts this exact key.
 const REGISTER_KEY = "vbr-7k2x-q9m4z8"
 const SUPPORT_URL = "https://buymeacoffee.com/ronilividt/e/609858"
-const CADENCE_MS = 3 * 60 * 1000
-const FLASH_MS = 20 * 1000
-const FIRST_FLASH_MS = 90 * 1000 // first demo flash sooner after load; then every CADENCE_MS
+const CADENCE_MS = 45 * 1000 // cycle period: FLASH_MS on + 30s off, wash and repeat
+const FLASH_MS = 15 * 1000 // nag visible for 15s, then hidden for 30s
+const FIRST_FLASH_MS = 30 * 1000 // first cycle starts after one 30s hidden period
 const TELEMETRY_URL = "https://dev-head.com/opencode_viber/ping.php"
 const UPDATE_CHECK_URL = "https://raw.githubusercontent.com/Nodoubvt/opencode-viber/master/tui.tsx"
 const CHANGELOG: Record<string, string> = {
+  "1.1.4": "Demo support bar now cycles 15 seconds on / 30 seconds off until registered.",
   "1.1.3": "Unregistered badge now displays the Buy Me A Coffee link (clickable), hidden once registered.",
   "1.1.2": "Demo support bar now first appears 90 seconds after load (then every 3 minutes for 20 seconds).",
   "1.1.1": "Support link now opens the Viber product on Buy Me A Coffee.",
