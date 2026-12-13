@@ -25,7 +25,7 @@ const INK_RGBA = RGBA.fromHex("#1c1917")
 
 // Mirrored from the Handoff plugin's release process: version constant,
 // support link, usage pings, and the GitHub update check.
-const VIBER_VERSION = "1.1.2"
+const VIBER_VERSION = "1.1.3"
 // Single shared registration key for all purchases, sent to buyers with
 // their purchase confirmation. /regviber only accepts this exact key.
 const REGISTER_KEY = "vbr-7k2x-q9m4z8"
@@ -36,6 +36,7 @@ const FIRST_FLASH_MS = 90 * 1000 // first demo flash sooner after load; then eve
 const TELEMETRY_URL = "https://dev-head.com/opencode_viber/ping.php"
 const UPDATE_CHECK_URL = "https://raw.githubusercontent.com/Nodoubvt/opencode-viber/master/tui.tsx"
 const CHANGELOG: Record<string, string> = {
+  "1.1.3": "Unregistered badge now displays the Buy Me A Coffee link (clickable), hidden once registered.",
   "1.1.2": "Demo support bar now first appears 90 seconds after load (then every 3 minutes for 20 seconds).",
   "1.1.1": "Support link now opens the Viber product on Buy Me A Coffee.",
   "1.1.0":
@@ -584,6 +585,18 @@ export default Plugin.define({
         ].join("\n"),
       })
 
+    const showSupport = () =>
+      ctx.ui.dialog.alert({
+        title: "Support Viber",
+        message: [
+          "Buy the registration key:",
+          SUPPORT_URL,
+          "",
+          "Your key arrives with the purchase confirmation. Then run /regviber",
+          "and paste it to remove this link from the badge permanently.",
+        ].join("\n"),
+      })
+
     ctx.keymap.layer(() => ({
       mode: "global",
       commands: [
@@ -768,15 +781,21 @@ export default Plugin.define({
       if (!s?.on && !showFlash) return null
       const barBg = s?.paused ? PAUSED_RGBA : BAR_RGBA
       const label = s?.paused
-        ? `── VIBER PAUSED · waiting for your answer · turn ${s.count} · bumps ${s.bumps ?? 0} ──`
-        : `── VIBER IS ON · turn ${s?.count ?? 0}${s?.limit ? ` · cap ${s.limit}` : ""} · bumps ${s?.bumps ?? 0} · idle ${s?.stalls ?? 0}/${STALL_LIMIT} · $${spentOf(props.sessionID, s?.costBase ?? 0).toFixed(2)} · ${fmtElapsed(Date.now() - (s?.since ?? Date.now()))} · /viber off ──`
+        ? `── VIBER PAUSED · waiting for your answer · turn ${s.count} · bumps ${s.bumps ?? 0}`
+        : `── VIBER IS ON · turn ${s?.count ?? 0}${s?.limit ? ` · cap ${s.limit}` : ""} · bumps ${s?.bumps ?? 0} · idle ${s?.stalls ?? 0}/${STALL_LIMIT} · $${spentOf(props.sessionID, s?.costBase ?? 0).toFixed(2)} · ${fmtElapsed(Date.now() - (s?.since ?? Date.now()))} · /viber off`
       return (
         <box flexDirection="column" width="100%">
           {showFlash ? (
             <box width="100%" flexDirection="row" justifyContent="center" backgroundColor={SUPPORT_RGBA}>
               <text>
                 <span style={{ bg: SUPPORT_RGBA, fg: INK_RGBA, bold: true }}>
-                  {` ☕ Support Viber plugin by buying author a coffee! ${SUPPORT_URL} -- Support me to remove the nag. Thank you `}
+                  {" ☕ Support Viber plugin by buying author a coffee! "}
+                </span>
+                <span style={{ bg: SUPPORT_RGBA, fg: INK_RGBA, bold: true }} onMouseDown={() => void showSupport()}>
+                  {SUPPORT_URL}
+                </span>
+                <span style={{ bg: SUPPORT_RGBA, fg: INK_RGBA, bold: true }}>
+                  {" -- Support me to remove the nag. Thank you "}
                 </span>
               </text>
             </box>
@@ -785,9 +804,15 @@ export default Plugin.define({
             <box width="100%" flexDirection="row" justifyContent="center" backgroundColor={barBg}>
               <text>
                 <span style={{ bg: barBg, fg: INK_RGBA, bold: true }}>{label}</span>
+                {!isRegistered() ? (
+                  <span style={{ bg: barBg, fg: INK_RGBA, bold: true }} onMouseDown={() => void showSupport()}>
+                    {` · ${SUPPORT_URL.replace(/^https:\/\//, "")}`}
+                  </span>
+                ) : null}
                 <span style={{ bg: barBg, fg: INK_RGBA, bold: true }} onMouseDown={() => void showHelp()}>
                   {" /helpviber"}
                 </span>
+                <span style={{ bg: barBg, fg: INK_RGBA, bold: true }}>{" ──"}</span>
               </text>
             </box>
           ) : null}
