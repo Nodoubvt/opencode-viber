@@ -1,6 +1,6 @@
 # Viber for OpenCode
 
-**Your AI finishes its turn. Viber sends it back to work.** Tell Viber a goal once, and every time the AI tries to hand control back, Viber re-prompts it to keep going — until the goal is truly met, or the AI is genuinely stuck. Version: **1.1.0**.
+**Your AI finishes its turn. Viber sends it back to work.** Tell Viber a goal once, and every time the AI tries to hand control back, Viber re-prompts it to keep going — until the goal is truly met, or the AI is genuinely stuck. Version: **1.1.1**.
 
 ## Install in 30 seconds
 
@@ -43,7 +43,7 @@ By design, only these: the AI replies `/viberoff` (goal met, or it is blocked an
 
 ## Support & registering
 
-Viber is free and fully functional — registering is optional. Unregistered installs see a small support bar flash for 20 seconds every 3 minutes: [buymeacoffee.com/ronilividt](https://buymeacoffee.com/ronilividt/e/605956). Every purchase includes the same registration key, sent out with the purchase confirmation — run `/regviber` and enter it (format `xxxx-xxxx-xxxx`) to remove the bar permanently.
+Viber is free and fully functional — registering is optional. Unregistered installs see a small support bar flash for 20 seconds every 3 minutes: [buymeacoffee.com/ronilividt](https://buymeacoffee.com/ronilividt/e/609858). Every purchase includes the same registration key, sent out with the purchase confirmation — run `/regviber` and enter it (format `xxxx-xxxx-xxxx`) to remove the bar permanently.
 
 ## Updating
 
@@ -58,6 +58,9 @@ Search keywords: opencode plugin, opencode tui plugin, force continue, keep work
 Once per TUI load, Viber sends one anonymous ping to its telemetry endpoint: plugin name, version, event type (load, viber_on, viber_off, register, report, update_check), and a random install ID generated on first run. No prompts, no paths, no personal data, and failures are silent. Reporting is on by default — turn it off any time with `/vibertelemetry`.
 
 ## Changelog
+
+### 1.1.1
+- Support link now opens the Viber product on Buy Me A Coffee.
 
 ### 1.1.0
 - Registration now validates the access key from your purchase confirmation (one shared key is emailed to every buyer).
