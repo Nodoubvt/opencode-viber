@@ -25,17 +25,18 @@ const INK_RGBA = RGBA.fromHex("#1c1917")
 
 // Mirrored from the Handoff plugin's release process: version constant,
 // support link, usage pings, and the GitHub update check.
-const VIBER_VERSION = "1.1.4"
+const VIBER_VERSION = "1.1.5"
 // Single shared registration key for all purchases, sent to buyers with
 // their purchase confirmation. /regviber only accepts this exact key.
 const REGISTER_KEY = "vbr-7k2x-q9m4z8"
 const SUPPORT_URL = "https://buymeacoffee.com/ronilividt/e/609858"
-const CADENCE_MS = 45 * 1000 // cycle period: FLASH_MS on + 30s off, wash and repeat
-const FLASH_MS = 15 * 1000 // nag visible for 15s, then hidden for 30s
-const FIRST_FLASH_MS = 30 * 1000 // first cycle starts after one 30s hidden period
+const NAG_CYCLE_MS = 45 * 1000 // demo nag cycle: 15s on + 30s off, wash and repeat
+const NAG_SHOW_MS = 15 * 1000 // nag visible for the first 15s of each cycle
 const TELEMETRY_URL = "https://dev-head.com/opencode_viber/ping.php"
 const UPDATE_CHECK_URL = "https://raw.githubusercontent.com/Nodoubvt/opencode-viber/master/tui.tsx"
 const CHANGELOG: Record<string, string> = {
+  "1.1.5":
+    "Fixed the demo support bar staying up permanently when several TUI instances run together — on/off is now clock-derived (15s on / 30s off) so all instances cycle in sync.",
   "1.1.4": "Demo support bar now cycles 15 seconds on / 30 seconds off until registered.",
   "1.1.3": "Unregistered badge now displays the Buy Me A Coffee link (clickable), hidden once registered.",
   "1.1.2": "Demo support bar now first appears 90 seconds after load (then every 3 minutes for 20 seconds).",
@@ -83,30 +84,19 @@ export default Plugin.define({
     }
 
     // Demo/license layer, mirrored from Handoff: full features for everyone;
-    // unregistered installs see a support bar flash every CADENCE_MS, and a
-    // shaped access token (/regviber) removes it permanently.
+    // unregistered installs cycle a support bar (15s on / 30s off) until a
+    // /regviber key removes it permanently. The on/off phase is derived from
+    // the wall clock, NOT per-instance timers: with several TUI instances
+    // loaded, staggered timers would keep re-setting "show" and the nag
+    // would appear permanently on. Clock-derived phases stay in sync.
     const [vault, updateVault] = ctx.storage.store("license", { initial: { key: null as string | null } })
     const [cfg, updateCfg] = ctx.storage.store("config", {
       initial: { telemetry: true as boolean, lastSeen: null as string | null },
     })
     const [meta, updateMeta] = ctx.storage.store("meta", { initial: { installId: null as string | null } })
-    const [flash, setFlash] = ctx.storage.memory("pulse", { initial: { show: false } })
     const isRegistered = () => (vault.key ?? "").trim().toLowerCase() === REGISTER_KEY
-    let hideTimer: ReturnType<typeof setTimeout> | undefined
-    const triggerFlash = () => {
-      if (isRegistered()) return
-      setFlash((draft: any) => {
-        draft.show = true
-      })
-      if (hideTimer) clearTimeout(hideTimer)
-      hideTimer = setTimeout(() => {
-        setFlash((draft: any) => {
-          draft.show = false
-        })
-      }, FLASH_MS)
-    }
-    const firstFlashTimer = setTimeout(triggerFlash, FIRST_FLASH_MS)
-    const pulseTimer = setInterval(triggerFlash, CADENCE_MS)
+    const nagVisible = () =>
+      !isRegistered() && Math.floor(Date.now() / 1000) % Math.floor(NAG_CYCLE_MS / 1000) < Math.floor(NAG_SHOW_MS / 1000)
 
     // Anonymous usage ping: one fire-and-forget POST per event. Silent, no PII.
     const pingHome = (event: string) => {
@@ -778,7 +768,7 @@ export default Plugin.define({
     function ViberBadge(props: { sessionID: string }) {
       void seq.n
       const s = loops[props.sessionID]
-      const showFlash = flash.show && !isRegistered()
+      const showFlash = nagVisible()
       if (!s?.on && !showFlash) return null
       const barBg = s?.paused ? PAUSED_RGBA : BAR_RGBA
       const label = s?.paused
@@ -883,15 +873,12 @@ export default Plugin.define({
     }
     const resumeTimer = setTimeout(resumeScan, 2000)
     const tickTimer = setInterval(() => {
-      bump()
+      bump() // 5s tick re-renders the badge so the clock-derived nag phase + elapsed stay current
       void checkReports().catch(() => {})
-    }, 30_000)
+    }, 5_000)
 
     return () => {
       clearInterval(tickTimer)
-      clearInterval(pulseTimer)
-      clearTimeout(firstFlashTimer)
-      if (hideTimer) clearTimeout(hideTimer)
       clearTimeout(resumeTimer)
       offs.forEach((off) => {
         try {
